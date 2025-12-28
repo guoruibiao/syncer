@@ -22,7 +22,7 @@ import (
 // 服务端配置
 var (
 	// 通用参数
-	runMode  = flag.String("mode", "server", "运行模式: server 或 client")
+	runMode = flag.String("mode", "server", "运行模式: server 或 client")
 
 	// 服务端参数
 	port      = flag.String("port", "8080", "服务端监听端口")
@@ -35,6 +35,8 @@ var (
 	targetDir  = flag.String("dest_dir", ".", "服务器目标根目录")
 	ignoreDirs = flag.String("ignore", ".git,sync_root", "要忽略的目录列表，用逗号分隔")
 	logLevel   = flag.String("loglevel", "info", "日志级别: debug, info")
+	interval   = flag.Int("interval", 10, "文件监控间隔时间（秒）")
+	verbose    = flag.Bool("verbose", false, "是否启用详细日志")
 )
 
 // 全局变量：忽略目录列表
@@ -84,10 +86,10 @@ func main() {
 
 	// 打印ASCII logo
 	printLogo()
-	
+
 	// 设置日志，同时输出到文件和控制台
 	log.SetFlags(log.Ldate | log.Ltime | log.Lmicroseconds | log.Llongfile)
-	
+
 	// 创建日志文件
 	f, err := os.OpenFile(*logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 	if err != nil {
@@ -213,12 +215,12 @@ func runClient() {
 	// 启动定期扫描协程，确保所有文件变化都能被检测到
 	quit := make(chan struct{})
 	go func() {
-		ticker := time.NewTicker(20 * time.Second)
+		ticker := time.NewTicker(time.Duration(*interval) * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ticker.C:
-				log.Println("开始定期扫描文件变化...")
+				logInfo("开始定期扫描文件变化...")
 				// 扫描所有文件
 				filepath.Walk(*localDir, func(path string, info os.FileInfo, err error) error {
 					if err != nil {
@@ -229,11 +231,11 @@ func runClient() {
 						if modTime, exists := fileModTimeMap[path]; exists {
 							if info.ModTime().After(modTime) {
 								// 文件被修改，上传
-								log.Printf("[SCAN] 检测到文件修改: %s", path)
+								logInfo("[SCAN] 检测到文件修改: %s", path)
 								if err := uploadFile(path); err != nil {
 									log.Printf("扫描后上传文件失败: %s, 错误: %v", path, err)
 								} else {
-									log.Printf("扫描后上传文件成功: %s", path)
+									logInfo("扫描后上传文件成功: %s", path)
 									// 更新修改时间
 									fileModTimeMap[path] = info.ModTime()
 								}
@@ -245,7 +247,7 @@ func runClient() {
 					}
 					return nil
 				})
-				log.Println("定期扫描文件变化完成")
+				logInfo("定期扫描文件变化完成")
 			case <-quit:
 				return
 			}
@@ -253,8 +255,9 @@ func runClient() {
 	}()
 
 	// 处理文件变化
-	log.Println("开始监听文件变化...")
-	log.Println("等待文件事件...")
+	logInfo("开始监听文件变化...")
+	logInfo("等待文件事件...")
+
 	for {
 		select {
 		case event, ok := <-watcher.Events:
@@ -263,10 +266,10 @@ func runClient() {
 				close(quit)
 				return
 			}
-			
+
 			// 打印所有事件，方便调试
-			log.Printf("[EVENT] %s: %s", event.Op, event.Name)
-			
+			logInfo("[EVENT] %s: %s", event.Op, event.Name)
+
 			// 忽略临时文件
 			if filepath.Ext(event.Name) == ".swp" || filepath.Base(event.Name)[0] == '.' {
 				log.Printf("[IGNORE] %s: 临时文件或隐藏文件", event.Name)
@@ -276,21 +279,21 @@ func runClient() {
 			// 处理不同事件类型
 			switch {
 			case event.Op&fsnotify.Create == fsnotify.Create:
-				log.Printf("[CREATE] %s", event.Name)
+				logInfo("[CREATE] %s", event.Name)
 				// 检查是否为目录
 				if info, err := os.Stat(event.Name); err == nil && info.IsDir() {
 					// 添加新目录到监听
 					if err := addWatchRecursive(event.Name, watcher); err != nil {
 						log.Printf("无法添加新目录到监听: %s, 错误: %v", event.Name, err)
 					} else {
-						log.Printf("已添加新目录到监听: %s", event.Name)
+						logInfo("已添加新目录到监听: %s", event.Name)
 					}
 				} else {
 					// 上传文件
 					if err := uploadFile(event.Name); err != nil {
 						log.Printf("上传文件失败: %s, 错误: %v", event.Name, err)
 					} else {
-						log.Printf("上传文件成功: %s", event.Name)
+						logInfo("上传文件成功: %s", event.Name)
 						// 更新修改时间映射
 						if info, err := os.Stat(event.Name); err == nil {
 							fileModTimeMap[event.Name] = info.ModTime()
@@ -298,33 +301,33 @@ func runClient() {
 					}
 				}
 			case event.Op&fsnotify.Write == fsnotify.Write:
-				log.Printf("[WRITE] %s", event.Name)
+				logInfo("[WRITE] %s", event.Name)
 				// 延迟上传，避免文件未写完
 				time.Sleep(100 * time.Millisecond)
 				if err := uploadFile(event.Name); err != nil {
 					log.Printf("上传文件失败: %s, 错误: %v", event.Name, err)
 				} else {
-					log.Printf("上传文件成功: %s", event.Name)
+					logInfo("上传文件成功: %s", event.Name)
 					// 更新修改时间映射
 					if info, err := os.Stat(event.Name); err == nil {
 						fileModTimeMap[event.Name] = info.ModTime()
 					}
 				}
 			case event.Op&fsnotify.Remove == fsnotify.Remove:
-				log.Printf("[REMOVE] %s", event.Name)
+				logInfo("[REMOVE] %s", event.Name)
 				// 从映射中移除
 				delete(fileModTimeMap, event.Name)
 			case event.Op&fsnotify.Rename == fsnotify.Rename:
-				log.Printf("[RENAME] %s", event.Name)
+				logInfo("[RENAME] %s", event.Name)
 				// 原子替换写入时，会先创建新文件，然后重命名替换旧文件
 				// 分析文件名，找出可能被替换的原文件
 				// 例如：file.txt.new -> file.txt
 				oldName := event.Name
 				newName := strings.TrimSuffix(oldName, ".new")
-				
+
 				// 延迟一下，确保重命名操作完成
 				time.Sleep(100 * time.Millisecond)
-				
+
 				// 检查新文件名是否存在
 				if _, err := os.Stat(newName); err == nil {
 					// 上传被替换的文件
@@ -357,7 +360,7 @@ func runClient() {
 				}
 			case event.Op&fsnotify.Chmod == fsnotify.Chmod:
 				// 忽略权限变化
-				log.Printf("[CHMOD] %s (忽略)", event.Name)
+				logInfo("[CHMOD] %s (忽略)", event.Name)
 			}
 		case err, ok := <-watcher.Errors:
 			if !ok {
@@ -479,36 +482,42 @@ func testServerConnection() error {
 	return nil
 }
 
+func logInfo(format string, v ...any) {
+	if *verbose {
+		log.Printf(format, v...)
+	}
+}
+
 // addWatchRecursive 递归添加目录到监听器，忽略特定目录
 func addWatchRecursive(dir string, watcher *fsnotify.Watcher) error {
 	return filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
-		
+
 		// 直接检查当前目录
 		baseName := filepath.Base(path)
-		
+
 		// 检查是否在忽略目录列表中
 		for _, ignoreDir := range ignoreDirList {
 			if baseName == ignoreDir {
-				log.Printf("[IGNORE] %s: 忽略目录", path)
+				logInfo("[IGNORE] %s: 忽略目录", path)
 				return filepath.SkipDir
 			}
 		}
-		
+
 		// 忽略隐藏目录（以.开头）
 		if baseName[0] == '.' && baseName != "." {
-			log.Printf("[IGNORE] %s: 隐藏目录", path)
+			logInfo("[IGNORE] %s: 隐藏目录", path)
 			return filepath.SkipDir
 		}
-		
+
 		if info.IsDir() {
 			if err := watcher.Add(path); err != nil {
-				log.Printf("添加监听失败: %s, 错误: %v，继续处理", path, err)
+				logInfo("添加监听失败: %s, 错误: %v，继续处理", path, err)
 				// 忽略错误，继续遍历目录树
 			} else {
-				log.Printf("已添加监听: %s", path)
+				logInfo("已添加监听: %s", path)
 			}
 		}
 		return nil
@@ -522,11 +531,11 @@ func uploadExistingFiles() error {
 		if err != nil {
 			return err
 		}
-		
+
 		// 如果是目录，检查是否需要忽略
 		if info.IsDir() {
 			baseName := filepath.Base(path)
-			
+
 			// 检查是否在忽略目录列表中
 			for _, ignoreDir := range ignoreDirList {
 				if baseName == ignoreDir {
@@ -534,7 +543,7 @@ func uploadExistingFiles() error {
 					return filepath.SkipDir
 				}
 			}
-			
+
 			// 忽略隐藏目录（以.开头）
 			if baseName[0] == '.' && baseName != "." {
 				log.Printf("[IGNORE] %s: 隐藏目录，跳过上传", path)
